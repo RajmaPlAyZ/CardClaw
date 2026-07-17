@@ -175,12 +175,36 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
   async function handleCapture() {
     if (!videoRef.current || state !== "live") return
 
-    // 1. Grab the frame and paint it onto the display canvas immediately
     const video = videoRef.current
     const srcW  = video.videoWidth
     const srcH  = video.videoHeight
 
-    // Paint frozen frame to the visible canvas for instant display
+    // ── Step 1: Capture high-quality blob FIRST, stream still running ─────
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      const minPx = 1920
+      const scale = Math.max(1, minPx / Math.max(srcW, srcH))
+      const outW  = Math.round(srcW * scale)
+      const outH  = Math.round(srcH * scale)
+
+      const offscreen = document.createElement("canvas")
+      offscreen.width  = outW
+      offscreen.height = outH
+      const ctx = offscreen.getContext("2d")
+      if (!ctx) { reject(new Error("Canvas unavailable")); return }
+
+      // Draw from live video — stream is still active at this point
+      ctx.filter = "contrast(1.15) saturate(1.1)"
+      ctx.drawImage(video, 0, 0, outW, outH)
+      ctx.filter = "none"
+      sharpenCanvas(ctx, outW, outH)
+
+      offscreen.toBlob((b) => {
+        if (b) resolve(b)
+        else reject(new Error("Failed to encode frame"))
+      }, "image/jpeg", 0.98)
+    })
+
+    // ── Step 2: Paint frozen preview from the same video frame ────────────
     const displayCanvas = canvasRef.current
     if (displayCanvas) {
       displayCanvas.width  = srcW
@@ -191,42 +215,18 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
         dctx.drawImage(video, 0, 0)
         dctx.filter = "none"
       }
-      setFrozenFrame(displayCanvas.toDataURL("image/jpeg", 0.5)) // low-qual preview only
+      setFrozenFrame(displayCanvas.toDataURL("image/jpeg", 0.5))
     }
 
-    // 2. Stop the live stream NOW — phone is free to move
+    // ── Step 3: NOW stop the stream — phone is free to move ───────────────
     stopStream()
     setState("capturing")
 
     try {
-      // 3. Build the high-quality blob from a fresh off-screen canvas
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        const minPx = 1920
-        const scale = Math.max(1, minPx / Math.max(srcW, srcH))
-        const outW  = Math.round(srcW * scale)
-        const outH  = Math.round(srcH * scale)
-
-        const offscreen = document.createElement("canvas")
-        offscreen.width  = outW
-        offscreen.height = outH
-        const ctx = offscreen.getContext("2d")
-        if (!ctx) { reject(new Error("Canvas unavailable")); return }
-
-        ctx.filter = "contrast(1.15) saturate(1.1)"
-        ctx.drawImage(video, 0, 0, outW, outH)
-        ctx.filter = "none"
-        sharpenCanvas(ctx, outW, outH)
-
-        offscreen.toBlob((b) => {
-          if (b) resolve(b)
-          else reject(new Error("Failed to encode frame"))
-        }, "image/jpeg", 0.98)
-      })
-
       const sizeMB = (blob.size / 1024 / 1024).toFixed(2)
       console.log(`[Scanner] Sending ${sizeMB}MB at ${resolution}`)
 
-      // 4. Switch to processing state — scan animation plays over frozen frame
+      // ── Step 4: Send to Azure — scan animation plays over frozen frame ──
       setState("processing")
 
       const fd = new FormData()
@@ -258,7 +258,6 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
         result.email, result.phone, result.website,
       ].filter(Boolean).length
 
-      // 5. Show the done overlay on top of the frozen frame briefly, then hand off
       setState("done")
       onResult(result)
       toast.success(
