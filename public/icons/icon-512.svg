@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="512" height="512" viewBox="0 0 512 512"
+     xmlns="http://www.w3.org/2000/svg">
+  <!-- Background -->
+  <rect width="512" height="512" rx="113" fill="#0a0a0a"/>
+  <!-- Outer circle -->
+  <circle cx="256" cy="256" r="148.2" fill="none" stroke="#ffffff" stroke-width="23.04" stroke-linecap="round"/>
+  <!-- Claw mark — three lines emanating from centre-right -->
+  <line x1="313.8" y1="222.7" x2="348.4" y2="202.6" stroke="#ffffff" stroke-width="20.48" stroke-linecap="round"/>
+  <line x1="321.7" y1="267.6" x2="369.8" y2="276.1" stroke="#ffffff" stroke-width="20.48" stroke-linecap="round"/>
+  <line x1="298.9" y1="307.1" x2="324.6" y2="337.7" stroke="#ffffff" stroke-width="20.48" stroke-linecap="round"/>
+  <!-- Centre dot -->
+  <circle cx="256" cy="256" r="20.48" fill="#ffffff"/>
+</svg>
