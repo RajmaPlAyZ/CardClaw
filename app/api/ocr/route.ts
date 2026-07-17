@@ -1,7 +1,51 @@
 import { NextRequest, NextResponse } from "next/server"
+import sharp from "sharp"
 
-const AZURE_ENDPOINT = (process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT ?? "").replace(/\/+$/, "") // strip trailing slash
+const AZURE_ENDPOINT = (process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT ?? "").replace(/\/+$/, "")
 const AZURE_KEY      = process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY ?? ""
+
+// Azure Document Intelligence hard limits
+const AZURE_MAX_BYTES = 4 * 1024 * 1024  // 4 MB
+const AZURE_MAX_PX    = 10000            // max dimension in pixels
+
+// ── Image preparation ─────────────────────────────────────────────────────────
+// Resize + compress the image so it fits within Azure's limits while keeping
+// as much detail as possible for OCR accuracy.
+async function prepareImage(buffer: ArrayBuffer): Promise<{ data: Buffer; mime: string }> {
+  let img = sharp(Buffer.from(buffer))
+  const meta = await img.metadata()
+
+  // Step 1: Clamp dimensions to Azure's 10000px max
+  const w = meta.width  ?? 0
+  const h = meta.height ?? 0
+  if (w > AZURE_MAX_PX || h > AZURE_MAX_PX) {
+    img = img.resize({
+      width:  Math.min(w, AZURE_MAX_PX),
+      height: Math.min(h, AZURE_MAX_PX),
+      fit:    "inside",
+      withoutEnlargement: true,
+    })
+  }
+
+  // Step 2: Try progressively lower JPEG quality until under 4MB
+  // Start at 92 (excellent quality) and step down if needed
+  const qualities = [92, 82, 72, 60]
+  for (const q of qualities) {
+    const jpeg = await img.jpeg({ quality: q, progressive: false }).toBuffer()
+    console.log(`[OCR] Image at q=${q}: ${(jpeg.length / 1024).toFixed(0)}KB`)
+    if (jpeg.length <= AZURE_MAX_BYTES) {
+      return { data: jpeg, mime: "image/jpeg" }
+    }
+  }
+
+  // Last resort: resize to 2000px wide and re-encode
+  const fallback = await img
+    .resize({ width: 2000, withoutEnlargement: true })
+    .jpeg({ quality: 82 })
+    .toBuffer()
+  console.log(`[OCR] Fallback resize: ${(fallback.length / 1024).toFixed(0)}KB`)
+  return { data: fallback, mime: "image/jpeg" }
+}
 
 // ── Azure field types ─────────────────────────────────────────────────────────
 interface AzureField {
@@ -130,8 +174,14 @@ export async function POST(req: NextRequest) {
     }
 
     const arrayBuffer = await image.arrayBuffer()
-    const imageBuffer = new Uint8Array(arrayBuffer)
     const contentType = image.type || "image/jpeg"
+
+    // ── Prepare image: enforce Azure size/dimension limits ─────────────────
+    const originalKB = arrayBuffer.byteLength / 1024
+    console.log(`[OCR] Received image: ${originalKB.toFixed(0)}KB, type: ${contentType}`)
+
+    const { data: preparedBuffer, mime: preparedMime } = await prepareImage(arrayBuffer)
+    console.log(`[OCR] Prepared image: ${(preparedBuffer.length / 1024).toFixed(0)}KB`)
 
     // ── Step 1: Submit ─────────────────────────────────────────────────────
     // Try the newer 2024-11-30 GA endpoint first, fall back to 2023-07-31
@@ -143,17 +193,16 @@ export async function POST(req: NextRequest) {
       method:  "POST",
       headers: {
         "Ocp-Apim-Subscription-Key": AZURE_KEY,
-        "Content-Type":              contentType,
+        "Content-Type":              preparedMime,
       },
-      body: arrayBuffer as BodyInit,
+      body: preparedBuffer as unknown as BodyInit,
     })
 
     if (!submitRes.ok) {
       const errText = await submitRes.text()
       console.error("[OCR] Submit failed:", submitRes.status, errText)
-      // Try legacy endpoint if newer one 404s
       if (submitRes.status === 404) {
-        return await legacyAnalyze(arrayBuffer, contentType)
+        return await legacyAnalyze(preparedBuffer, preparedMime)
       }
       return NextResponse.json(
         { error: `Azure error ${submitRes.status}: ${errText.slice(0, 200)}` },
@@ -197,14 +246,14 @@ export async function POST(req: NextRequest) {
 }
 
 // ── Legacy endpoint (2023 API path) ──────────────────────────────────────────
-async function legacyAnalyze(imageBuffer: ArrayBuffer, contentType: string): Promise<NextResponse> {
+async function legacyAnalyze(imageBuffer: Buffer, contentType: string): Promise<NextResponse> {
   const url = `${AZURE_ENDPOINT}/formrecognizer/documentModels/prebuilt-businessCard:analyze?api-version=2023-07-31`
   console.log("[OCR] Trying legacy endpoint:", url)
 
   const res = await fetch(url, {
     method:  "POST",
     headers: { "Ocp-Apim-Subscription-Key": AZURE_KEY, "Content-Type": contentType },
-    body:    imageBuffer as BodyInit,
+    body:    imageBuffer as unknown as BodyInit,
   })
 
   if (!res.ok) {
