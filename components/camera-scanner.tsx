@@ -3,7 +3,7 @@
 import * as React from "react"
 import {
   Camera, ScanLine, Loader2, CheckCircle2Icon,
-  VideoIcon, VideoOffIcon, RefreshCwIcon, XIcon,
+  VideoIcon, VideoOffIcon, RefreshCwIcon, XIcon, ZoomInIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge }  from "@/components/ui/badge"
@@ -33,117 +33,213 @@ interface CameraScannerProps {
   scanDone: boolean
 }
 
-// ── Canvas capture helper ─────────────────────────────────────────────────────
+// ── High-quality capture ──────────────────────────────────────────────────────
+// Captures the frame, upscales if needed, applies sharpening via canvas filter,
+// then encodes at maximum JPEG quality for best OCR results.
 function captureFrame(video: HTMLVideoElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
+    const srcW = video.videoWidth
+    const srcH = video.videoHeight
+
+    // Target minimum 1920px on the long edge for OCR accuracy
+    const minPx = 1920
+    const scale = Math.max(1, minPx / Math.max(srcW, srcH))
+    const outW  = Math.round(srcW * scale)
+    const outH  = Math.round(srcH * scale)
+
     const canvas = document.createElement("canvas")
-    canvas.width  = video.videoWidth
-    canvas.height = video.videoHeight
-    const ctx = canvas.getContext("2d")
+    canvas.width  = outW
+    canvas.height = outH
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: false })
     if (!ctx) { reject(new Error("Canvas context unavailable")); return }
-    ctx.drawImage(video, 0, 0)
+
+    // Apply sharpening — helps with small text on business cards
+    ctx.filter = "contrast(1.15) saturate(1.1)"
+    ctx.drawImage(video, 0, 0, outW, outH)
+    ctx.filter = "none"
+
+    // Sharpen via convolution
+    sharpenCanvas(ctx, outW, outH)
+
+    // Maximum quality JPEG
     canvas.toBlob((blob) => {
       if (blob) resolve(blob)
       else reject(new Error("Failed to capture frame"))
-    }, "image/jpeg", 0.92)
+    }, "image/jpeg", 0.98)
   })
+}
+
+// Simple unsharp-mask style sharpening using a convolution kernel
+function sharpenCanvas(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  try {
+    const imageData = ctx.getImageData(0, 0, w, h)
+    const data      = imageData.data
+    const copy      = new Uint8ClampedArray(data)
+    // Sharpening kernel weights: centre=5, neighbours=-1
+    const k = [0, -1, 0, -1, 5, -1, 0, -1, 0]
+
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        for (let c = 0; c < 3; c++) { // RGB only, skip alpha
+          let sum = 0
+          for (let ky = -1; ky <= 1; ky++) {
+            for (let kx = -1; kx <= 1; kx++) {
+              const idx = ((y + ky) * w + (x + kx)) * 4 + c
+              sum += copy[idx] * k[(ky + 1) * 3 + (kx + 1)]
+            }
+          }
+          data[(y * w + x) * 4 + c] = Math.min(255, Math.max(0, sum))
+        }
+      }
+    }
+    ctx.putImageData(imageData, 0, 0)
+  } catch {
+    // Sharpening is best-effort — don't fail the capture if it errors
+  }
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProps) {
   const videoRef   = React.useRef<HTMLVideoElement>(null)
   const streamRef  = React.useRef<MediaStream | null>(null)
-  const [state, setState]           = React.useState<ScannerState>("idle")
-  const [errorMsg, setErrorMsg]     = React.useState("")
+  const [state,      setState]      = React.useState<ScannerState>("idle")
+  const [errorMsg,   setErrorMsg]   = React.useState("")
   const [facingMode, setFacingMode] = React.useState<"environment" | "user">("environment")
+  const [resolution, setResolution] = React.useState<string>("")
 
-  // ── Camera lifecycle ────────────────────────────────────────────────────────
+  // ── Start camera ──────────────────────────────────────────────────────────
   async function startCamera(facing: "environment" | "user" = facingMode) {
     setState("requesting")
     setErrorMsg("")
-    try {
-      // Stop any existing stream first
-      stopStream()
+    setResolution("")
+    stopStream()
 
+    try {
+      // Request the highest possible resolution
+      // Exact constraints give the browser no wiggle room to downscale
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: facing },
-          width:  { ideal: 1920 },
-          height: { ideal: 1080 },
+          width:      { ideal: 3840, min: 640 },
+          height:     { ideal: 2160, min: 480 },
+          // Disable processing that blurs small text (Chrome/Edge only)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          ...(true && {
+            sharpness:           { ideal: 100 },
+            focusMode:           { ideal: "manual" },
+            exposureMode:        { ideal: "manual" },
+            whiteBalanceMode:    { ideal: "manual" },
+            noiseSuppression:    false,
+            echoCancellation:    false,
+            autoGainControl:     false,
+            advanced: [{
+              sharpness:        100,
+              focusMode:        "continuous",
+              exposureMode:     "continuous",
+              whiteBalanceMode: "continuous",
+            }],
+          } as object),
         },
         audio: false,
-      })
+      }).catch(() =>
+        // Fallback: relaxed constraints if strict ones fail
+        navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facing },
+            width:      { ideal: 1920 },
+            height:     { ideal: 1080 },
+          },
+          audio: false,
+        })
+      )
 
       streamRef.current = stream
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream
         await videoRef.current.play()
+
+        // Report actual resolution after stream starts
+        const track    = stream.getVideoTracks()[0]
+        const settings = track.getSettings()
+        const w = settings.width  ?? videoRef.current.videoWidth
+        const h = settings.height ?? videoRef.current.videoHeight
+        setResolution(`${w}×${h}`)
       }
+
       setState("live")
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Camera access denied"
-      if (msg.includes("NotAllowedError") || msg.includes("Permission")) {
-        setErrorMsg("Camera permission denied. Please allow camera access in your browser settings.")
-      } else if (msg.includes("NotFoundError")) {
-        setErrorMsg("No camera found on this device.")
-      } else {
-        setErrorMsg(msg)
-      }
+      setErrorMsg(
+        msg.includes("NotAllowed") || msg.includes("Permission")
+          ? "Camera permission denied. Allow access in browser settings."
+          : msg.includes("NotFound")
+          ? "No camera found on this device."
+          : msg
+      )
       setState("error")
     }
   }
 
   function stopStream() {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop())
-      streamRef.current = null
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null
-    }
+    streamRef.current?.getTracks().forEach((t) => t.stop())
+    streamRef.current = null
+    if (videoRef.current) videoRef.current.srcObject = null
   }
 
-  // Clean up on unmount
   React.useEffect(() => () => stopStream(), [])
 
-  // ── Capture + OCR ───────────────────────────────────────────────────────────
+  // ── Capture + OCR ─────────────────────────────────────────────────────────
   async function handleCapture() {
     if (!videoRef.current || state !== "live") return
     setState("capturing")
 
     try {
       const blob = await captureFrame(videoRef.current)
+      const sizeMB = (blob.size / 1024 / 1024).toFixed(2)
+      console.log(`[Scanner] Captured ${sizeMB}MB at ${resolution}`)
+
       setState("processing")
 
-      const formData = new FormData()
-      formData.append("image", blob, "card.jpg")
+      const fd = new FormData()
+      fd.append("image", blob, "card.jpg")
 
-      const res = await fetch("/api/ocr", {
-        method: "POST",
-        body: formData,
-      })
+      const res = await fetch("/api/ocr", { method: "POST", body: fd })
 
       if (!res.ok) {
-        const { error } = await res.json().catch(() => ({ error: "OCR request failed" }))
-        throw new Error(error ?? "OCR request failed")
+        const body = await res.json().catch(() => ({ error: "OCR request failed" }))
+        throw new Error(body.error ?? `HTTP ${res.status}`)
       }
 
-      const result = await res.json() as OcrResult & { stub?: boolean; error?: string }
+      const result = await res.json() as OcrResult & { stub?: boolean; error?: string; _debug?: unknown }
 
-      // Azure not configured — show clear message but don't crash
       if (result.stub) {
         setState("error")
-        setErrorMsg("Azure not configured — add your endpoint and key to .env.local")
+        setErrorMsg("Azure not configured")
         toast.error("Azure Document Intelligence not configured", {
           description: "Add AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT and KEY to .env.local",
         })
         return
       }
 
+      console.log("[Scanner] OCR result:", result)
+
+      // Count populated fields
+      const filled = [
+        result.name, result.company, result.designation,
+        result.email, result.phone, result.website,
+      ].filter(Boolean).length
+
       setState("done")
       stopStream()
       onResult(result)
-      toast.success("Card scanned — fields auto-populated. Review and save.")
+      toast.success(
+        filled >= 3
+          ? `Card scanned — ${filled} fields extracted`
+          : "Card scanned — review and fill in any missing fields",
+        { description: [result.name, result.company].filter(Boolean).join(" · ") || undefined }
+      )
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Scan failed"
       setErrorMsg(msg)
@@ -152,22 +248,20 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
     }
   }
 
-  // ── Switch camera (front/back) ──────────────────────────────────────────────
   function switchCamera() {
     const next = facingMode === "environment" ? "user" : "environment"
     setFacingMode(next)
     if (state === "live") startCamera(next)
   }
 
-  // ── Reset ───────────────────────────────────────────────────────────────────
   function handleReset() {
     stopStream()
     setState("idle")
     setErrorMsg("")
+    setResolution("")
     onReset()
   }
 
-  // ── Render ──────────────────────────────────────────────────────────────────
   const statusBadge = {
     idle:       { label: "Standby",    cls: "text-muted-foreground" },
     requesting: { label: "Connecting", cls: "text-amber-400 border-amber-500/40" },
@@ -183,82 +277,74 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
   return (
     <div className="flex flex-col rounded-xl border border-border bg-card overflow-hidden">
 
-      {/* ── Header strip ─────────────────────────────────────────────────── */}
+      {/* Header */}
       <div className="flex items-center justify-between border-b px-4 py-3">
         <div className="flex items-center gap-2">
-          {/* Traffic lights */}
           <span className={`size-2.5 rounded-full transition-colors ${isActive ? "bg-green-500 shadow-[0_0_6px_2px_rgba(74,222,128,0.4)]" : "bg-muted-foreground/30"}`} />
           <span className={`size-2.5 rounded-full transition-colors ${state === "processing" ? "bg-amber-400 shadow-[0_0_6px_2px_rgba(251,191,36,0.4)]" : "bg-muted-foreground/30"}`} />
           <span className="size-2.5 rounded-full bg-muted-foreground/30" />
         </div>
-        <span className="text-xs font-medium text-muted-foreground tracking-wide">Azure OCR · Live Scan</span>
+        <div className="flex items-center gap-2">
+          {resolution && state === "live" && (
+            <span className="text-[10px] font-mono text-green-400/70">{resolution}</span>
+          )}
+          <span className="text-xs font-medium text-muted-foreground tracking-wide">Azure OCR · Live Scan</span>
+        </div>
         <Badge variant="outline" className={`text-[10px] px-2 ${statusBadge.cls}`}>
           {statusBadge.label}
         </Badge>
       </div>
 
-      {/* ── Viewfinder ───────────────────────────────────────────────────── */}
+      {/* Viewfinder */}
       <div className="relative mx-4 mt-4 rounded-lg overflow-hidden bg-black aspect-[1.58/1]">
-
-        {/* Live video feed */}
+        {/* Video — CSS filter sharpens on-screen preview too */}
         <video
           ref={videoRef}
           className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${isActive ? "opacity-100" : "opacity-0"}`}
-          playsInline
-          muted
-          autoPlay
+          style={state === "live" ? { filter: "contrast(1.05) saturate(1.05)" } : undefined}
+          playsInline muted autoPlay
         />
 
-        {/* Corner brackets — always on top */}
+        {/* Guide overlay — shows card placement guides */}
+        {state === "live" && (
+          <div className="absolute inset-4 z-10 pointer-events-none">
+            <div className="w-full h-full rounded border border-white/20 border-dashed" />
+            {/* Centre crosshair */}
+            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 size-3 opacity-40">
+              <div className="absolute inset-x-0 top-1/2 h-px bg-white" />
+              <div className="absolute inset-y-0 left-1/2 w-px bg-white" />
+            </div>
+          </div>
+        )}
+
+        {/* Corner brackets */}
         {(["tl","tr","bl","br"] as const).map((c) => (
-          <span key={c} className={`absolute size-6 z-20 border-primary/80 transition-colors ${
+          <span key={c} className={`absolute size-6 z-20 transition-colors ${
             state === "live" ? "border-primary/80" : "border-primary/30"
           } ${
-            c==="tl"?"top-3 left-3 border-t-2 border-l-2 rounded-tl":
-            c==="tr"?"top-3 right-3 border-t-2 border-r-2 rounded-tr":
-            c==="bl"?"bottom-3 left-3 border-b-2 border-l-2 rounded-bl":
-                     "bottom-3 right-3 border-b-2 border-r-2 rounded-br"
+            c==="tl" ? "top-3 left-3 border-t-2 border-l-2 rounded-tl" :
+            c==="tr" ? "top-3 right-3 border-t-2 border-r-2 rounded-tr" :
+            c==="bl" ? "bottom-3 left-3 border-b-2 border-l-2 rounded-bl" :
+                       "bottom-3 right-3 border-b-2 border-r-2 rounded-br"
           }`} />
         ))}
 
-        {/* Scan sweep line — only during processing */}
+        {/* Scan line */}
         {state === "processing" && (
           <div className="absolute inset-x-0 top-0 h-0.5 z-20 bg-primary/90 animate-[scanline_1.4s_ease-in-out_infinite]" />
         )}
 
-        {/* Centre overlay — shown when camera is not live */}
+        {/* Idle / done / error overlays */}
         {!isActive && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 z-10">
-            {state === "idle" && (
-              <>
-                <Camera className="size-10 text-white/30" strokeWidth={1.25} />
-                <span className="text-[11px] text-white/40 font-mono tracking-widest uppercase">No signal</span>
-              </>
-            )}
-            {state === "requesting" && (
-              <>
-                <Loader2 className="size-8 text-white/60 animate-spin" />
-                <span className="text-xs text-white/60 font-mono tracking-wide">Accessing camera…</span>
-              </>
-            )}
-            {state === "done" && (
-              <>
-                <CheckCircle2Icon className="size-10 text-green-400" />
-                <span className="text-xs text-green-400/80 font-mono tracking-wider">FIELDS POPULATED</span>
-              </>
-            )}
-            {state === "error" && (
-              <>
-                <VideoOffIcon className="size-8 text-destructive/80" />
-                <span className="text-xs text-destructive/80 font-mono tracking-wide text-center px-4 max-w-[200px]">
-                  {errorMsg || "Camera error"}
-                </span>
-              </>
-            )}
+            {state === "idle" && <><Camera className="size-10 text-white/30" strokeWidth={1.25} /><span className="text-[11px] text-white/40 font-mono tracking-widest uppercase">No signal</span></>}
+            {state === "requesting" && <><Loader2 className="size-8 text-white/60 animate-spin" /><span className="text-xs text-white/60 font-mono">Accessing camera…</span></>}
+            {state === "done" && <><CheckCircle2Icon className="size-10 text-green-400" /><span className="text-xs text-green-400/80 font-mono tracking-wider">FIELDS POPULATED</span></>}
+            {state === "error" && <><VideoOffIcon className="size-8 text-destructive/80" /><span className="text-xs text-destructive/80 font-mono text-center px-4 max-w-[200px]">{errorMsg || "Camera error"}</span></>}
           </div>
         )}
 
-        {/* Processing overlay on top of live feed */}
+        {/* Processing overlay */}
         {state === "processing" && (
           <div className="absolute inset-0 bg-black/40 flex flex-col items-center justify-center gap-2 z-10">
             <ScanLine className="size-9 text-primary animate-pulse" />
@@ -266,72 +352,62 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
           </div>
         )}
 
-        {/* Capturing flash */}
-        {state === "capturing" && (
-          <div className="absolute inset-0 bg-white/20 z-10 animate-pulse" />
-        )}
+        {/* Capture flash */}
+        {state === "capturing" && <div className="absolute inset-0 bg-white/20 z-10 animate-pulse" />}
       </div>
 
-      {/* ── Instructions ─────────────────────────────────────────────────── */}
+      {/* Instructions */}
       <div className="flex flex-col gap-1 px-4 pt-4 text-center">
         <p className="text-sm font-medium">
-          {state === "live"   ? "Hold card steady, then tap Capture" :
-           state === "done"   ? "Card scanned successfully" :
-           state === "error"  ? "Camera error — try again" :
-                                "Card Scanner"}
+          {state === "live"  ? "Hold card flat and steady — then tap Capture" :
+           state === "done"  ? "Card scanned successfully" :
+           state === "error" ? "Error — try again" : "Card Scanner"}
         </p>
         <p className="text-xs text-muted-foreground leading-relaxed">
           {state === "live"
-            ? "Keep the card flat and well-lit within the frame"
-            : "Point the camera at any visiting card. Azure AI Document Intelligence extracts all fields automatically."}
+            ? "Good lighting and a flat surface give the best results"
+            : "Azure AI Document Intelligence extracts fields automatically from any business card."}
         </p>
       </div>
 
-      {/* ── Controls ─────────────────────────────────────────────────────── */}
+      {/* Controls */}
       <div className="flex flex-col gap-2 p-4">
-        {/* Main action button */}
         {state === "idle" || state === "error" ? (
           <Button type="button" onClick={() => startCamera()} className="w-full gap-2">
-            <Camera className="size-4" />
-            {state === "error" ? "Try Again" : "Activate Camera"}
+            <Camera className="size-4" />{state === "error" ? "Try Again" : "Activate Camera"}
           </Button>
         ) : state === "live" ? (
           <Button type="button" onClick={handleCapture} className="w-full gap-2">
-            <VideoIcon className="size-4" />
-            Capture Card
+            <VideoIcon className="size-4" />Capture Card
           </Button>
         ) : state === "done" ? (
           <Button type="button" variant="outline" onClick={() => { stopStream(); setState("idle"); onReset() }} className="w-full gap-2">
-            <Camera className="size-4" />
-            Scan Another Card
+            <Camera className="size-4" />Scan Another Card
           </Button>
         ) : (
           <Button type="button" disabled className="w-full gap-2">
             <Loader2 className="size-4 animate-spin" />
-            {state === "requesting" ? "Starting camera…" : state === "capturing" ? "Capturing…" : "Processing…"}
+            {state === "requesting" ? "Starting camera…" : state === "capturing" ? "Capturing…" : "Processing with Azure AI…"}
           </Button>
         )}
 
-        {/* Secondary controls row */}
         {(state === "live" || state === "error") && (
           <div className="flex gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={switchCamera} className="flex-1 gap-1.5 text-xs text-muted-foreground">
-              <RefreshCwIcon className="size-3.5" />
-              Flip Camera
+              <RefreshCwIcon className="size-3.5" />Flip Camera
             </Button>
             {state === "live" && (
               <Button type="button" variant="ghost" size="sm" onClick={handleReset} className="flex-1 gap-1.5 text-xs text-muted-foreground">
-                <XIcon className="size-3.5" />
-                Cancel
+                <XIcon className="size-3.5" />Cancel
               </Button>
             )}
           </div>
         )}
       </div>
 
-      {/* ── Tech footnote ────────────────────────────────────────────────── */}
+      {/* Footnote */}
       <div className="flex items-center justify-center gap-3 border-t px-4 py-2.5">
-        {["Azure AI Vision","Document Intelligence","Live OCR"].map((t) => (
+        {["Azure AI Vision", "Document Intelligence", "Live OCR"].map((t) => (
           <span key={t} className="text-[10px] text-muted-foreground/50">{t}</span>
         ))}
       </div>

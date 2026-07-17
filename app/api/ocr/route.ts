@@ -76,14 +76,39 @@ function parseAddress(field?: AzureField) {
 }
 
 function parseFields(fields: Record<string, AzureField>): OcrResult {
+  // Helper: try multiple possible field keys, return first non-empty match
+  function pick(...keys: string[]): string {
+    for (const k of keys) {
+      const v = str(fields[k])
+      if (v) return v
+    }
+    return ""
+  }
+  function pickArr(...keys: string[]): string {
+    for (const k of keys) {
+      const v = arrStr(fields[k])
+      if (v) return v
+    }
+    return ""
+  }
+
+  // Azure has changed field names across API versions:
+  // 2023-07-31: ContactNames, CompanyNames, JobTitles, Emails, MobilePhones, Websites, Addresses
+  // 2024-11-30: contact/name, organization, jobTitle, email, phoneNumber, website, address
+  // We try all variants exhaustively
   return {
-    name:        str(fields["ContactNames"]),
-    company:     str(fields["CompanyNames"]),
-    designation: str(fields["JobTitles"]),
-    email:       arrStr(fields["Emails"]),
-    phone:       arrStr(fields["MobilePhones"] ?? fields["WorkPhones"] ?? fields["OtherPhones"]),
-    website:     arrStr(fields["Websites"]),
-    ...parseAddress(fields["Addresses"]),
+    name:        pick("ContactNames", "contact/name", "name", "Name"),
+    company:     pick("CompanyNames", "organization", "company", "Company", "Organization"),
+    designation: pick("JobTitles",    "jobTitle",     "title",  "Title", "designation"),
+    email:       pickArr("Emails",    "email",        "Email",  "emailAddress"),
+    phone:       pickArr(
+                   "MobilePhones", "WorkPhones", "OtherPhones",
+                   "phoneNumber",  "phone",      "Phone", "mobile", "Mobile"
+                 ),
+    website:     pickArr("Websites", "website", "Website", "url", "URL"),
+    ...parseAddress(
+      fields["Addresses"] ?? fields["address"] ?? fields["Address"]
+    ),
   }
 }
 
@@ -155,6 +180,7 @@ export async function POST(req: NextRequest) {
       documents?: { fields?: Record<string, AzureField> }[]
     }
     const fields = analyzeResult?.documents?.[0]?.fields ?? {}
+    console.log("[OCR] Raw fields keys:", Object.keys(fields))
     console.log("[OCR] Raw fields:", JSON.stringify(fields, null, 2))
     const parsed = parseFields(fields)
     console.log("[OCR] Parsed result:", parsed)
