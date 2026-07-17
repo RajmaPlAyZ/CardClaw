@@ -25,6 +25,21 @@ import {
 } from "@/components/ui/dialog"
 import { CameraScanner, type OcrResult } from "@/components/camera-scanner"
 
+// ── Client-only wrapper — prevents hydration mismatch for camera component ────
+function ClientOnly({ children }: { children: React.ReactNode }) {
+  const [mounted, setMounted] = React.useState(false)
+  React.useEffect(() => setMounted(true), [])
+  if (!mounted) return (
+    <div className="flex flex-col rounded-xl border border-border bg-card overflow-hidden min-h-[340px] items-center justify-center">
+      <div className="flex flex-col items-center gap-3 opacity-40">
+        <div className="size-9 rounded-full bg-muted-foreground/20" />
+        <span className="text-[11px] text-muted-foreground font-mono tracking-widest uppercase">Loading scanner…</span>
+      </div>
+    </div>
+  )
+  return <>{children}</>
+}
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 const STATUS_OPTIONS = ["Hot", "Warm", "Cold"] as const
 type LeadStatus = (typeof STATUS_OPTIONS)[number]
@@ -274,11 +289,13 @@ export function IntakeForm() {
       <div className="grid grid-cols-1 gap-8 xl:grid-cols-5">
         {/* ── Camera ───────────────────────────────────────────────────────── */}
         <div className="xl:col-span-2">
-          <CameraScanner
-            onResult={handleOcrResult}
-            onReset={handleScanReset}
-            scanDone={scanDone}
-          />
+          <ClientOnly>
+            <CameraScanner
+              onResult={handleOcrResult}
+              onReset={handleScanReset}
+              scanDone={scanDone}
+            />
+          </ClientOnly>
         </div>
 
         {/* ── Form ─────────────────────────────────────────────────────────── */}
