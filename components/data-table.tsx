@@ -458,7 +458,7 @@ export function DataTable({ data, loading = false }: { data: ConvexLead[]; loadi
               </Label>
               <Select
                 value={`${table.getState().pagination.pageSize}`}
-                onValueChange={(v) => { table.setPageSize(Number(v)); table.setPageIndex(0) }}
+                onValueChange={(v) => { if (v) { table.setPageSize(Number(v)); table.setPageIndex(0) } }}
                 items={[10, 20, 50, 100].map((n) => ({ label: `${n}`, value: `${n}` }))}
               >
                 <SelectTrigger size="sm" className="w-20" id="rows-per-page">

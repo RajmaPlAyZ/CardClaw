@@ -104,7 +104,8 @@ export async function POST(req: NextRequest) {
       }, { status: 503 })
     }
 
-    const imageBuffer = Buffer.from(await image.arrayBuffer())
+    const arrayBuffer = await image.arrayBuffer()
+    const imageBuffer = new Uint8Array(arrayBuffer)
     const contentType = image.type || "image/jpeg"
 
     // ── Step 1: Submit ─────────────────────────────────────────────────────
@@ -119,7 +120,7 @@ export async function POST(req: NextRequest) {
         "Ocp-Apim-Subscription-Key": AZURE_KEY,
         "Content-Type":              contentType,
       },
-      body: imageBuffer,
+      body: arrayBuffer as BodyInit,
     })
 
     if (!submitRes.ok) {
@@ -127,7 +128,7 @@ export async function POST(req: NextRequest) {
       console.error("[OCR] Submit failed:", submitRes.status, errText)
       // Try legacy endpoint if newer one 404s
       if (submitRes.status === 404) {
-        return await legacyAnalyze(imageBuffer, contentType)
+        return await legacyAnalyze(arrayBuffer, contentType)
       }
       return NextResponse.json(
         { error: `Azure error ${submitRes.status}: ${errText.slice(0, 200)}` },
@@ -170,14 +171,14 @@ export async function POST(req: NextRequest) {
 }
 
 // ── Legacy endpoint (2023 API path) ──────────────────────────────────────────
-async function legacyAnalyze(imageBuffer: Buffer, contentType: string): Promise<NextResponse> {
+async function legacyAnalyze(imageBuffer: ArrayBuffer, contentType: string): Promise<NextResponse> {
   const url = `${AZURE_ENDPOINT}/formrecognizer/documentModels/prebuilt-businessCard:analyze?api-version=2023-07-31`
   console.log("[OCR] Trying legacy endpoint:", url)
 
   const res = await fetch(url, {
     method:  "POST",
     headers: { "Ocp-Apim-Subscription-Key": AZURE_KEY, "Content-Type": contentType },
-    body:    imageBuffer,
+    body:    imageBuffer as BodyInit,
   })
 
   if (!res.ok) {

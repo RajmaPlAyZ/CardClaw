@@ -349,7 +349,7 @@ export function IntakeForm() {
                   <PlusCircleIcon className="size-3.5" />Add product
                 </button>
               </div>
-              <Select value={formData.productInterest} onValueChange={(v) => handleField("productInterest", v)}>
+              <Select value={formData.productInterest} onValueChange={(v) => v && handleField("productInterest", v)}>
                 <SelectTrigger className="w-full">
                   <SelectValue placeholder={rawProducts === undefined ? "Loading products…" : "Select a product…"} />
                 </SelectTrigger>

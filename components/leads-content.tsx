@@ -207,7 +207,7 @@ export function LeadsContent() {
           <Separator orientation="vertical" className="h-5 mx-1" />
 
           {/* ── Product ────────────────────────────────────────────────────── */}
-          <Select value={productFilter} onValueChange={setProductFilter}>
+          <Select value={productFilter} onValueChange={(v) => v && setProductFilter(v)}>
             <SelectTrigger className="h-8 w-44 text-xs border-border data-[state=open]:border-primary">
               <PackageIcon className="size-3.5 text-muted-foreground mr-1" />
               <SelectValue placeholder="All products" />
@@ -221,7 +221,7 @@ export function LeadsContent() {
           </Select>
 
           {/* ── Date range ─────────────────────────────────────────────────── */}
-          <Select value={dateRange} onValueChange={(v) => setDateRange(v as DateRange)}>
+          <Select value={dateRange} onValueChange={(v) => v && setDateRange(v as DateRange)}>
             <SelectTrigger className="h-8 w-36 text-xs border-border data-[state=open]:border-primary">
               <CalendarIcon className="size-3.5 text-muted-foreground mr-1" />
               <SelectValue placeholder="All time" />

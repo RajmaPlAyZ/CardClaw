@@ -217,7 +217,7 @@ export function LeadEditSheet({ lead, open, onClose }: LeadEditSheetProps) {
             </Label>
             <Select
               value={draft.productInterest ?? ""}
-              onValueChange={(v) => set("productInterest", v)}
+              onValueChange={(v) => v && set("productInterest", v)}
             >
               <SelectTrigger id="edit-product" className="w-full">
                 <SelectValue placeholder="Select a product…" />
