@@ -1,8 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
 
-const AZURE_ENDPOINT = (process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT ?? "").replace(/\/+$/, "") // strip trailing slash
-const AZURE_KEY      = process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY ?? ""
-
 // ── Azure field types ─────────────────────────────────────────────────────────
 interface AzureField {
   type:         string
@@ -114,6 +111,10 @@ function parseFields(fields: Record<string, AzureField>): OcrResult {
 
 // ── Route ─────────────────────────────────────────────────────────────────────
 export async function POST(req: NextRequest) {
+  // Read env inside the handler — guaranteed to be available at request time
+  const AZURE_ENDPOINT = (process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT ?? "").replace(/\/+$/, "")
+  const AZURE_KEY      = process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY ?? ""
+
   try {
     const form  = await req.formData()
     const image = form.get("image") as File | null
@@ -121,22 +122,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No image provided" }, { status: 400 })
     }
 
-    // ── Not configured ─────────────────────────────────────────────────────
     if (!AZURE_ENDPOINT || !AZURE_KEY) {
       return NextResponse.json({
         stub:  true,
-        error: "Azure Document Intelligence is not configured. Add AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT and AZURE_DOCUMENT_INTELLIGENCE_KEY to .env.local.",
+        error: "Azure Document Intelligence is not configured.",
       }, { status: 503 })
     }
 
     const arrayBuffer = await image.arrayBuffer()
-    const imageBuffer = new Uint8Array(arrayBuffer)
     const contentType = image.type || "image/jpeg"
 
-    // ── Step 1: Submit ─────────────────────────────────────────────────────
-    // Try the newer 2024-11-30 GA endpoint first, fall back to 2023-07-31
     const analyzeUrl = `${AZURE_ENDPOINT}/documentintelligence/documentModels/prebuilt-businessCard:analyze?api-version=2024-11-30`
-
     console.log("[OCR] Submitting to:", analyzeUrl)
 
     const submitRes = await fetch(analyzeUrl, {
@@ -151,12 +147,11 @@ export async function POST(req: NextRequest) {
     if (!submitRes.ok) {
       const errText = await submitRes.text()
       console.error("[OCR] Submit failed:", submitRes.status, errText)
-      // Try legacy endpoint if newer one 404s
-      if (submitRes.status === 404) {
-        return await legacyAnalyze(arrayBuffer, contentType)
+      if (submitRes.status === 404 || submitRes.status === 400) {
+        return await legacyAnalyze(arrayBuffer, contentType, AZURE_ENDPOINT, AZURE_KEY)
       }
       return NextResponse.json(
-        { error: `Azure error ${submitRes.status}: ${errText.slice(0, 200)}` },
+        { error: `Azure error ${submitRes.status}: ${errText.slice(0, 300)}` },
         { status: 502 }
       )
     }
@@ -166,8 +161,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Azure returned no operation URL" }, { status: 502 })
     }
 
-    // ── Step 2: Poll ───────────────────────────────────────────────────────
-    const result = await pollUntilDone(operationUrl)
+    const result = await pollUntilDone(operationUrl, AZURE_KEY)
     if (!result) {
       return NextResponse.json({ error: "Azure analysis timed out after 20s" }, { status: 504 })
     }
@@ -175,15 +169,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Azure analysis failed" }, { status: 502 })
     }
 
-    // ── Step 3: Parse ──────────────────────────────────────────────────────
     const analyzeResult = result.analyzeResult as {
       documents?: { fields?: Record<string, AzureField> }[]
     }
     const fields = analyzeResult?.documents?.[0]?.fields ?? {}
-    console.log("[OCR] Raw fields keys:", Object.keys(fields))
-    console.log("[OCR] Raw fields:", JSON.stringify(fields, null, 2))
+    console.log("[OCR] Raw field keys:", Object.keys(fields))
     const parsed = parseFields(fields)
-    console.log("[OCR] Parsed result:", parsed)
+    console.log("[OCR] Parsed:", parsed)
 
     return NextResponse.json(parsed)
 
@@ -197,19 +189,28 @@ export async function POST(req: NextRequest) {
 }
 
 // ── Legacy endpoint (2023 API path) ──────────────────────────────────────────
-async function legacyAnalyze(imageBuffer: ArrayBuffer, contentType: string): Promise<NextResponse> {
-  const url = `${AZURE_ENDPOINT}/formrecognizer/documentModels/prebuilt-businessCard:analyze?api-version=2023-07-31`
+async function legacyAnalyze(
+  imageBuffer: ArrayBuffer,
+  contentType: string,
+  endpoint: string,
+  key: string
+): Promise<NextResponse> {
+  const url = `${endpoint}/formrecognizer/documentModels/prebuilt-businessCard:analyze?api-version=2023-07-31`
   console.log("[OCR] Trying legacy endpoint:", url)
 
   const res = await fetch(url, {
     method:  "POST",
-    headers: { "Ocp-Apim-Subscription-Key": AZURE_KEY, "Content-Type": contentType },
+    headers: { "Ocp-Apim-Subscription-Key": key, "Content-Type": contentType },
     body:    imageBuffer as BodyInit,
   })
 
   if (!res.ok) {
     const txt = await res.text()
-    return NextResponse.json({ error: `Azure legacy error ${res.status}: ${txt.slice(0, 200)}` }, { status: 502 })
+    console.error("[OCR] Legacy failed:", res.status, txt)
+    return NextResponse.json(
+      { error: `Azure error ${res.status}: ${txt.slice(0, 300)}` },
+      { status: 502 }
+    )
   }
 
   const operationUrl = res.headers.get("Operation-Location")
@@ -217,26 +218,28 @@ async function legacyAnalyze(imageBuffer: ArrayBuffer, contentType: string): Pro
     return NextResponse.json({ error: "No operation URL from legacy endpoint" }, { status: 502 })
   }
 
-  const result = await pollUntilDone(operationUrl)
+  const result = await pollUntilDone(operationUrl, key)
   if (!result) return NextResponse.json({ error: "Timed out" }, { status: 504 })
 
   const analyzeResult = result.analyzeResult as {
     documents?: { fields?: Record<string, AzureField> }[]
   }
   const fields = analyzeResult?.documents?.[0]?.fields ?? {}
+  console.log("[OCR] Legacy raw field keys:", Object.keys(fields))
   return NextResponse.json(parseFields(fields))
 }
 
 // ── Polling helper ────────────────────────────────────────────────────────────
 async function pollUntilDone(
   operationUrl: string,
+  key: string,
   maxAttempts = 20,
   intervalMs  = 1000
 ): Promise<Record<string, unknown> | null> {
   for (let i = 0; i < maxAttempts; i++) {
     await new Promise((r) => setTimeout(r, intervalMs))
     const res  = await fetch(operationUrl, {
-      headers: { "Ocp-Apim-Subscription-Key": AZURE_KEY },
+      headers: { "Ocp-Apim-Subscription-Key": key },
     })
     const data = await res.json() as { status: string; analyzeResult?: unknown }
     console.log(`[OCR] Poll ${i + 1}/${maxAttempts}: ${data.status}`)

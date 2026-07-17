@@ -234,12 +234,14 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
 
       const res = await fetch("/api/ocr", { method: "POST", body: fd })
 
+      // Parse the response body regardless of status so we get the real error message
+      const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as OcrResult & { stub?: boolean; error?: string }
+
       if (!res.ok) {
-        const body = await res.json().catch(() => ({ error: "OCR request failed" }))
         throw new Error(body.error ?? `HTTP ${res.status}`)
       }
 
-      const result = await res.json() as OcrResult & { stub?: boolean; error?: string }
+      const result = body
 
       if (result.stub) {
         setState("error")
@@ -311,21 +313,21 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
     <div className="flex flex-col rounded-xl border border-border bg-card overflow-hidden">
 
       {/* Header */}
-      <div className="flex items-center justify-between border-b px-4 py-3">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between border-b px-4 py-3 gap-2 min-w-0">
+        <div className="flex items-center gap-2 shrink-0">
           <span className={`size-2.5 rounded-full transition-colors ${isActive ? "bg-green-500 shadow-[0_0_6px_2px_rgba(74,222,128,0.4)]" : "bg-muted-foreground/30"}`} />
           <span className={`size-2.5 rounded-full transition-colors ${state === "processing" ? "bg-amber-400 shadow-[0_0_6px_2px_rgba(251,191,36,0.4)]" : "bg-muted-foreground/30"}`} />
           <span className="size-2.5 rounded-full bg-muted-foreground/30" />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-1 justify-center min-w-0 overflow-hidden">
           {resolution && state === "live" && (
-            <span className={`text-[10px] font-mono ${highRes ? "text-amber-400/80" : "text-green-400/70"}`}>
+            <span className={`text-[10px] font-mono shrink-0 ${highRes ? "text-amber-400/80" : "text-green-400/70"}`}>
               {resolution}
             </span>
           )}
-          <span className="text-xs font-medium text-muted-foreground tracking-wide">Azure OCR · Live Scan</span>
+          <span className="text-xs font-medium text-muted-foreground tracking-wide truncate">Azure OCR · Live Scan</span>
         </div>
-        <Badge variant="outline" className={`text-[10px] px-2 ${statusBadge.cls}`}>
+        <Badge variant="outline" className={`text-[10px] px-2 shrink-0 ${statusBadge.cls}`}>
           {statusBadge.label}
         </Badge>
       </div>
@@ -460,25 +462,33 @@ export function CameraScanner({ onResult, onReset, scanDone }: CameraScannerProp
         )}
 
         {(state === "live" || state === "error") && (
-          <div className="flex gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={switchCamera} className="flex-1 gap-1.5 text-xs text-muted-foreground">
-              <RefreshCwIcon className="size-3.5" />Flip Camera
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              type="button" variant="ghost" size="sm"
+              onClick={switchCamera}
+              className="flex-1 min-w-0 gap-1.5 text-xs text-muted-foreground"
+            >
+              <RefreshCwIcon className="size-3.5 shrink-0" />
+              <span className="truncate">Flip Camera</span>
             </Button>
             {state === "live" && (
               <>
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
+                  type="button" variant="ghost" size="sm"
                   onClick={toggleHighRes}
-                  className={`flex-1 gap-1.5 text-xs transition-colors ${highRes ? "text-amber-400 hover:text-amber-300" : "text-muted-foreground"}`}
-                  title={highRes ? "Switch to 1080p (standard)" : "Switch to 4K (may lag on slow devices)"}
+                  className={`flex-1 min-w-0 gap-1.5 text-xs transition-colors ${highRes ? "text-amber-400 hover:text-amber-300" : "text-muted-foreground"}`}
+                  title={highRes ? "Switch to 1080p" : "Switch to 4K"}
                 >
-                  <ZoomInIcon className="size-3.5" />
-                  {highRes ? "4K · tap for 1080p" : "1080p · tap for 4K"}
+                  <ZoomInIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">{highRes ? "4K on" : "1080p"}</span>
                 </Button>
-                <Button type="button" variant="ghost" size="sm" onClick={handleReset} className="flex-1 gap-1.5 text-xs text-muted-foreground">
-                  <XIcon className="size-3.5" />Cancel
+                <Button
+                  type="button" variant="ghost" size="sm"
+                  onClick={handleReset}
+                  className="flex-1 min-w-0 gap-1.5 text-xs text-muted-foreground"
+                >
+                  <XIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">Cancel</span>
                 </Button>
               </>
             )}
