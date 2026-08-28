@@ -1,36 +1,319 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ![CardClaw Logo](./public/cardclaw-icon.svg) CardClaw
+
+CardClaw is an exhibition lead capture and management app built for trade shows, expos, and booth teams. It helps staff capture visitor details quickly, scan business cards with OCR, qualify leads, track product interest, analyze performance, and export data.
+
+## Screenshots
+
+### Dashboard
+![CardClaw Dashboard](./public/icons/screenshot-wide.png)
+
+### Mobile View
+![CardClaw Mobile View](./public/icons/screenshot-mobile.png)
+
+## Overview
+
+CardClaw provides an end-to-end workflow for event lead handling:
+
+- Capture leads manually or by scanning business cards
+- Auto-fill lead details using Azure OCR
+- Classify leads as `Hot`, `Warm`, or `Cold`
+- Track product interest per lead
+- Manage leads in a searchable, filterable dashboard
+- View real-time analytics
+- Export lead and product data
+
+## Workflow
+
+```mermaid
+flowchart TD
+    A[Visitor arrives at booth] --> B[Intake Portal]
+    B --> C{Capture method}
+    C -->|Scan business card| D[Camera Scanner]
+    C -->|Manual entry| E[Lead Form]
+    D --> F[Azure OCR Extraction]
+    F --> E
+    E --> G[Assign Product Interest]
+    G --> H[Set Lead Status]
+    H --> I[Save to Convex]
+    I --> J[Leads Table]
+    I --> K[Analytics Dashboard]
+    I --> L[Export CSV or JSON]
+```
+
+## Architecture
+
+```mermaid
+flowchart TD
+    UI[Next.js App Router UI] --> AUTH[Clerk Authentication]
+    UI --> API[Next.js OCR API Route]
+    UI --> DB[Convex Realtime Backend]
+    API --> IMG[Sharp Image Processing]
+    IMG --> OCR[Azure Document Intelligence]
+    OCR --> API
+    DB --> LEADS[(Leads Table)]
+    DB --> PRODUCTS[(Products Table)]
+    LEADS --> UI
+    PRODUCTS --> UI
+```
+
+## Tech Stack
+
+| Technology | Purpose |
+|---|---|
+| ![Next.js](./public/next.svg) `Next.js 16` | App framework |
+| `React 19` | UI library |
+| `TypeScript` | Language |
+| `Tailwind CSS 4` | Styling |
+| `shadcn` + custom UI | Component system |
+| `Clerk` | Authentication |
+| `Convex` | Backend, database, realtime sync |
+| `Recharts` | Analytics and charts |
+| `@tanstack/react-table` | Lead table |
+| `lucide-react` | Icons |
+| `sonner` | Toast notifications |
+| `sharp` | OCR image preprocessing |
+| `Azure Document Intelligence` | Business card OCR |
+
+## Current Features
+
+### Authentication
+- Sign in and sign up with `Clerk`
+- Protected dashboard routes
+- User-specific data access
+
+### Lead Capture
+- Manual lead entry form
+- Business card scanning with device camera
+- OCR-powered field extraction using Azure Document Intelligence
+- Front/back camera switching
+- High-resolution capture mode
+- OCR auto-fill for:
+  - name
+  - company
+  - designation
+  - email
+  - phone
+  - website
+  - address fields
+- Lead qualification with `Hot`, `Warm`, and `Cold`
+- Product interest selection
+- Notes field
+- Validation for required fields
+
+### Lead Management
+- View all leads in a table
+- Search leads globally
+- Filter by:
+  - status
+  - source
+  - product
+  - date range
+- Sort by multiple columns
+- Edit leads in a side sheet
+- Delete individual leads
+- Bulk select and bulk delete leads
+- Copy lead email and phone
+- Export selected, filtered, or all leads as CSV
+- Toggle visible table columns
+
+### Analytics
+- Dashboard KPI cards
+- Total leads tracking
+- Hot / warm / cold lead distribution
+- OCR-scanned lead tracking
+- Lead ingestion chart over time
+- Leads by status chart
+- Leads by product chart
+- Leads by source chart
+
+### Products
+- Per-user product catalog
+- Add, edit, and delete products
+- Product descriptions
+- Seed default products
+- Import products from CSV or JSON
+- Export products as CSV or JSON
+
+### Export
+- Export leads as CSV
+- Export leads as JSON
+- Choose which fields to export
+- Filter export by lead status and source
+
+### Account
+- Profile page
+- Edit first and last name
+- Settings page
+- Password / 2FA management via Clerk
+- Sign out and sign out all devices
+
+## Feature Map
+
+```mermaid
+mindmap
+  root((CardClaw))
+    Authentication
+      Sign in
+      Sign up
+      Protected routes
+    Intake Portal
+      Manual lead entry
+      Camera scanner
+      Azure OCR
+      Auto-fill fields
+      Lead qualification
+    Leads
+      Search
+      Filter
+      Sort
+      Edit
+      Delete
+      Bulk actions
+      CSV export
+    Analytics
+      KPI cards
+      Ingestion chart
+      Status chart
+      Product chart
+      Source chart
+    Products
+      Add
+      Edit
+      Delete
+      Import
+      Export
+      Default seed
+    Export
+      CSV
+      JSON
+      Field selection
+    Account
+      Profile
+      Settings
+      Security
+```
+
+## Project Structure
+
+```text
+CardClaw/
+├── app/                 # Next.js routes and API routes
+│   ├── api/ocr/         # OCR endpoint
+│   ├── dashboard/       # Dashboard pages
+│   ├── sign-in/         # Clerk sign-in route
+│   └── sign-up/         # Clerk sign-up route
+├── components/          # UI and feature components
+├── convex/              # Convex schema and backend functions
+├── hooks/               # React hooks
+├── lib/                 # Shared utilities
+├── public/              # Static assets, icons, screenshots
+└── README.md
+```
+
+## Routes
+
+- `/` → redirects to `/dashboard`
+- `/dashboard`
+- `/dashboard/intake`
+- `/dashboard/leads`
+- `/dashboard/analytics`
+- `/dashboard/products`
+- `/dashboard/export`
+- `/dashboard/profile`
+- `/dashboard/settings`
+- `/sign-in`
+- `/sign-up`
+
+## Environment Variables
+
+Create a `.env.local` file with the required values.
+
+### Clerk
+- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
+- `CLERK_SECRET_KEY`
+- `CLERK_JWT_ISSUER_DOMAIN`
+
+### Convex
+- `NEXT_PUBLIC_CONVEX_URL`
+
+### Azure OCR
+- `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT`
+- `AZURE_DOCUMENT_INTELLIGENCE_KEY`
 
 ## Getting Started
 
-First, run the development server:
+Install dependencies and run the development server:
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
+```
+
+Or if you use Bun:
+
+```bash
 bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Then open:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```text
+http://localhost:3000
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Available Scripts
 
-## Learn More
+```bash
+npm run dev
+npm run build
+npm run start
+npm run lint
+```
 
-To learn more about Next.js, take a look at the following resources:
+## Backend Notes
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### Convex tables
+- `leads`
+- `products`
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### Lead fields
+A lead currently stores:
+- contact info
+- address info
+- product interest
+- lead status
+- notes
+- source (`OCR` vs manual via boolean flag)
 
-## Deploy on Vercel
+### Product fields
+A product currently stores:
+- `value`
+- `label`
+- `description`
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## OCR Notes
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The OCR flow uses Azure Document Intelligence business card parsing.
+
+The app:
+- captures an image from the browser camera
+- preprocesses the image with `sharp`
+- resizes/compresses it to fit Azure limits
+- submits it to Azure Document Intelligence
+- polls for results
+- parses extracted business card fields
+
+If Azure is not configured, OCR requests return an error response indicating the missing environment variables.
+
+## Current Limitations
+
+- The `Help` link in the sidebar is currently a placeholder
+- Notification toggles in settings are currently UI-only and not persisted
+- Some analytics values are presentation-oriented rather than fully business-derived
+
+## Summary
+
+CardClaw is a focused lead capture dashboard for exhibitions and trade shows. Its core workflow is:
+
+**capture → qualify → manage → analyze → export**
+
+It combines authenticated access, real-time Convex data, OCR-assisted intake, analytics, and export tooling into a single operator-friendly dashboard.
